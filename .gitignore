@@ -1,0 +1,22 @@
+# Third-party Pantheon+SH0ES public data caches (never commit upstream .dat/.cov files)
+data_cache/
+Pantheon+/
+*.cov
+*.dat
+
+# LaTeX build artifacts
+*.aux
+*.log
+*.out
+*.bbl
+*.blg
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.xdv
+
+# Python caches
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/

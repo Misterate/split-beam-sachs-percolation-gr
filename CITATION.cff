@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use this manuscript, code, or data products, please cite it as below."
+type: software
+title: "Split-Beam Sachs Ray-Bundle Optics, Late-Time Inertial Void Percolation, and 2D vs. 3D BAO Diagnostics in Lambda = 0 General Relativity"
+authors:
+  - family-names: "Torres"
+    given-names: "Kyle"
+    email: "Kyle.bernard@outlook.com"
+    orcid: "https://orcid.org/0009-0004-9076-5353"
+    affiliation: "Independent Researcher, Madera, California, USA"
+version: "1.0.0"
+date-released: "2026-12-20"
+license: "MIT"
+keywords:
+  - "General Relativity"
+  - "Sachs Optical Equations"
+  - "Pantheon+ Supernovae"
+  - "Baryon Acoustic Oscillations"
+  - "Sandage-Loeb Redshift Drift"
+  - "Gravitational-Wave Standard Sirens"
+  - "Inhomogeneous Cosmology"

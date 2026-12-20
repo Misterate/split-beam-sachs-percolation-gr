@@ -1,0 +1,24 @@
+{
+  "upload_type": "publication",
+  "publication_type": "preprint",
+  "title": "Split-Beam Sachs Ray-Bundle Optics, Late-Time Inertial Void Percolation, and 2D vs. 3D BAO Diagnostics in Lambda = 0 General Relativity",
+  "creators": [
+    {
+      "name": "Torres, Kyle",
+      "affiliation": "Independent Researcher, Madera, California, USA",
+      "orcid": "0009-0004-9076-5353"
+    }
+  ],
+  "description": "We formulate a sinh-free, strictly decelerating (q(z) > 0, Lambda = 0) 1915 General Relativity optical framework integrating the exact Sachs focusing equation across an early-flat radiation-dust epoch transitioning smoothly into late-time void-evacuation inertial coasting. Enforcing Weinberg 4pi flux conservation (alpha_4pi = 1.0) on full-sky observables (Planck 100*theta_* and 15-pt un-reconstructed 2D angular BAOtr) while modeling magnitude-limited SNe Ia via Central Limit multi-sheet convergence (alpha_SN(z) -> 1) plus bounded progenitor-age drift, Split-Beam 1915 GR achieves 100*theta_* = 1.04107, chi^2_BAOtr = 12.91, and total N = 1596 Cholesky chi^2 = 1434.12 on equal-frame z_CMB (AIC = 1448.12, BIC = 1485.75), outperforming Planck+BAOtr-joint flat LCDM (1464.37 / 1470.37 / 1486.50). Joint Delta-SALT2 GLS profiling unpins beta_age = 0.0431 +/- 0.0066 mag/Gyr and renders the host-mass step redundant, while we transparently document sharp tension with 3D fiducial-LCDM Zel'dovich-reconstructed DESI DR1/DR2 galaxy BAO (0.5 <= z <= 1.3) and specify strictly negative Sandage-Loeb redshift drift and GW standard-siren falsification tests.",
+  "license": "cc-by-4.0",
+  "keywords": [
+    "General Relativity",
+    "Sachs Optical Equations",
+    "Pantheon+ Supernovae",
+    "SALT2 Standardization",
+    "2D Angular BAO",
+    "DESI BAO",
+    "Sandage-Loeb Redshift Drift",
+    "Inhomogeneous Cosmology"
+  ]
+}
