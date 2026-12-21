@@ -197,6 +197,37 @@
       "LCDM_dlogdet": -291.13
     }
   },
+  "SALT2_profiled_beta_scan": {
+    "beta_grid": [
+      0.0,
+      0.015,
+      0.025,
+      0.038,
+      0.0431,
+      0.05,
+      0.06
+    ],
+    "dchi2_prof_Mode_B": [
+      30.55,
+      12.59,
+      5.49,
+      0.65,
+      0.0,
+      0.34,
+      4.28
+    ],
+    "dchi2_prof_Mode_B0": [
+      29.09,
+      12.55,
+      5.52,
+      0.66,
+      0.0,
+      0.38,
+      3.62
+    ],
+    "sigma_beta_Mode_B": 0.0082,
+    "sigma_beta_Mode_B0": 0.0081
+  },
   "figures_generated": [
     "fig1_pantheon_split_beam.pdf",
     "fig2_split_beam_optics_age.pdf",

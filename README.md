@@ -35,7 +35,7 @@ To additionally run a live outer Nelder--Mead re-optimization of the Split-Beam 
 python paper1_sachs_and_figures.py --reoptimize
 ```
 
-This deterministically reproduces `paper1_sachs_metrics.json` (`N = 1596` 3-probe `z_CMB` Split-Beam GR `chi^2 = 1433.96`, `AIC = 1447.96`, `BIC = 1485.58` vs. 3-probe-joint Flat LCDM `1454.64 / 1460.64 / 1476.77` and Planck+BAOtr Flat LCDM `1464.37 / 1470.37 / 1486.50`; Mode B0 unpinned `beta_age = 0.0431 ± 0.0066 mag/Gyr`) and regenerates all 4 PDFs in `paper1_figures/`.
+This deterministically reproduces `paper1_sachs_metrics.json` (`N = 1596` 3-probe `z_CMB` Split-Beam GR `chi^2 = 1433.96`, `AIC = 1447.96`, `BIC = 1485.58` vs. 3-probe-joint Flat LCDM `1454.64 / 1460.64 / 1476.77` and Planck+BAOtr Flat LCDM `1464.37 / 1470.37 / 1486.50`; Mode B0 nonlinear-profiled unpinned `beta_age = 0.0431 ± 0.0081 mag/Gyr`, Mode B `0.0441 ± 0.0082 mag/Gyr`) and regenerates all 4 PDFs in `paper1_figures/`.
 
 ## Licensing
 - **Code (`*.py`, `*.json`):** MIT License (see [LICENSE](LICENSE)).

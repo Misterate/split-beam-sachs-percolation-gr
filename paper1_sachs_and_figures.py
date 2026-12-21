@@ -444,15 +444,17 @@ def generate_figures(
     ax.legend(loc="lower right", fontsize=7.3)
 
     ax = axes[1]
-    betas = np.array(profile_curves["betas"])
-    ax.plot(betas, profile_curves["dchi2_Mode_B"], "o-", color="#0072B2", lw=2.0, label=r"Mode B (4-col $\Delta$-SALT2): $\beta_{\mathrm{age}}=0.0441\pm0.0066$")
-    ax.plot(betas, profile_curves["dchi2_Mode_B0"], "s--", color="#D55E00", lw=1.8, label=r"Mode B0 (no mass step): $\beta_{\mathrm{age}}=0.0431\pm0.0066$")
+    betas = np.array(profile_curves["beta_grid"])
+    sb_b = profile_curves["sigma_beta_Mode_B"]
+    sb_b0 = profile_curves["sigma_beta_Mode_B0"]
+    ax.plot(betas, profile_curves["dchi2_prof_Mode_B"], "o-", color="#0072B2", lw=2.0, label=rf"Mode B (4-col $\Delta$-SALT2): $\beta_{{\mathrm{{age}}}}=0.0441\pm{sb_b:.4f}$")
+    ax.plot(betas, profile_curves["dchi2_prof_Mode_B0"], "s--", color="#D55E00", lw=1.8, label=rf"Mode B0 (no mass step): $\beta_{{\mathrm{{age}}}}=0.0431\pm{sb_b0:.4f}$")
     ax.axvspan(0.030 - 0.006, 0.038 + 0.006, color="#009E73", alpha=0.14, label=r"Empirical host-age prior ($0.030-0.038\,$mag/Gyr)")
     ax.axhline(1.0, color="0.4", ls=":", lw=1.0)
     ax.set_xlabel(r"Progenitor-age slope $\beta_{\mathrm{age}}$ [mag/Gyr]")
-    ax.set_ylabel(r"Profile $\Delta\chi^2_{3\mathrm{probe}}$ vs. minimum")
-    ax.set_title(r"(b) Unpinned $\Delta$-SALT2 GLS Profile Scan")
-    ax.legend(loc="upper right", fontsize=7.1)
+    ax.set_ylabel(r"Profiled $\Delta\chi^2_{3\mathrm{probe}}$ vs. minimum")
+    ax.set_title(r"(b) Nonlinear-Profiled $\Delta$-SALT2 $\beta_{\mathrm{age}}$ Scan")
+    ax.legend(loc="upper right", fontsize=7.0)
     fig.tight_layout()
     fig.savefig(FIG_DIR / "fig2_split_beam_optics_age.pdf")
     plt.close(fig)
@@ -741,18 +743,76 @@ def main() -> None:
     salt_b0 = eval_salt_mode([0.11611, 2.32806, 5.58666, 0.03675, 0.18289, 0.04305], (70.481, 0.27442), "Mode_B0_3col_no_step")
     salt_a4 = eval_salt_mode([0.14612, 1.78643, 3.42732, 0.06513, 0.24886, 0.04779], (69.659, 0.28546), "Mode_A_raw_IRW")
 
-    betas_scan = [0.000, 0.015, 0.025, 0.038, 0.0431, 0.050]
+    def run_profiled_beta_scan(pan_data: Dict, mode: str, beta_grid: List[float]) -> Tuple[List[float], float]:
+        """True nonlinear profile likelihood scan over beta_age: re-minimizes the 5 nonlinear
+        Split-Beam parameters (w_th, z_evac, p_sharp, alpha0_sn, z_clt) + linear Delta-SALT2 GLS
+        columns at each fixed beta_age grid point."""
+        if mode == "Mode_B_4col":
+            x0_5 = [0.11524, 2.33899, 5.72439, 0.02377, 0.18096]
+            y_vec, X_mat = pan_data["MU_SH0ES"], X_B4
+            c2_ref = salt_b4["GR_deviance_3probe"]
+        else:
+            x0_5 = [0.11611, 2.32806, 5.58666, 0.03675, 0.18289]
+            y_vec, X_mat = y_B0, X_B3
+            c2_ref = salt_b0["GR_deviance_3probe"]
+
+        def obj_5(x5: np.ndarray, bv: float) -> float:
+            w_th, z_evac, p_sharp, alpha0_sn, z_clt = [float(v) for v in x5]
+            if not (0.08 <= w_th <= 0.16 and 1.0 <= z_evac <= 4.0 and 1.5 <= p_sharp <= 10.0 and 0.0 <= alpha0_sn <= 1.0 and 0.08 <= z_clt <= 0.80):
+                return 1e9
+            H_null, _, rd, _, th100, z_4pi, DM_4pi, z_sn_out, DL_sn_out, dtau_out = solve_split_beam_percolation(
+                w_th, z_evac, p_sharp, alpha0_sn, z_clt, z_sn_grid, z_4pi_grid
+            )
+            h_val = float(H_null(0.0)) / 100.0
+            dl = np.interp(z_cmb, z_sn_out, DL_sn_out) * ((1.0 + z_hel) / (1.0 + z_cmb))
+            x_fl = (np.interp(z_cmb, z_4pi, DM_4pi) * h_val) / CF4_R_FLOW_HMPC
+            F1 = (1.0 + 0.5 * x_fl ** 2) / ((1.0 + x_fl ** 2) ** 2.5)
+            F2 = 1.0 / ((1.0 + x_fl ** 2) ** 2.5)
+            mu_gr = 5.0 * np.log10(dl) + 25.0 + bv * np.interp(z_cmb, z_sn_out, dtau_out) - (5.0 / math.log(10.0)) * (
+                0.5 * 0.40 * cos_cf4 * F1 * z_cmb / (1.0 + z_cmb) + CF4_SIGMA_OVER_H0 * p2_cf4 * F2
+            )
+            c2_sn, _ = gls_profile(y_vec, mu_gr, X_mat, pan_data["cho"])
+            c2_th = ((th100 - PLANCK_100_THETA) / PLANCK_100_THETA_ERR) ** 2
+            c2_btr = eval_2d_baotr_chi2(z_4pi, DM_4pi, rd)
+            return float(c2_sn + c2_th + c2_btr)
+
+        chi2_prof = []
+        for bv in beta_grid:
+            opt_b = minimize(
+                lambda x5: obj_5(x5, bv),
+                x0_5,
+                method="Nelder-Mead",
+                options={"maxiter": 120, "xatol": 1e-4, "fatol": 0.01},
+            )
+            chi2_prof.append(float(opt_b.fun))
+        c2_min = min(min(chi2_prof), float(c2_ref))
+        dchi2 = [round(max(0.0, c - c2_min), 2) for c in chi2_prof]
+        idx_min = int(np.argmin(chi2_prof))
+        i0 = max(0, min(idx_min - 1, len(beta_grid) - 3))
+        b_loc = np.array(beta_grid[i0:i0 + 3], dtype=float)
+        y_loc = np.array([c - c2_min for c in chi2_prof[i0:i0 + 3]], dtype=float)
+        coef = np.polyfit(b_loc, y_loc, 2)
+        sigma_b = round(float(1.0 / math.sqrt(max(float(coef[0]), 1e-6))), 4)
+        return dchi2, sigma_b
+
+    betas_scan = [0.000, 0.015, 0.025, 0.038, 0.0431, 0.050, 0.060]
     if reoptimize:
-        d_b4, d_b0 = [], []
-        for bv in betas_scan:
-            d_b4.append(round(eval_salt_mode([0.11524, 2.33899, 5.72439, 0.02377, 0.18096, bv], (70.514, 0.27397), "Mode_B_4col")["GR_deviance_3probe"] - salt_b4["GR_deviance_3probe"], 2))
-            d_b0.append(round(eval_salt_mode([0.11611, 2.32806, 5.58666, 0.03675, 0.18289, bv], (70.481, 0.27442), "Mode_B0_3col_no_step")["GR_deviance_3probe"] - salt_b0["GR_deviance_3probe"], 2))
-        profile_curves = {"betas": betas_scan, "dchi2_Mode_B": d_b4, "dchi2_Mode_B0": d_b0}
+        d_b4, sig_b4 = run_profiled_beta_scan(pan, "Mode_B_4col", betas_scan)
+        d_b0, sig_b0 = run_profiled_beta_scan(pan, "Mode_B0_3col_no_step", betas_scan)
+        profile_curves = {
+            "beta_grid": betas_scan,
+            "dchi2_prof_Mode_B": d_b4,
+            "dchi2_prof_Mode_B0": d_b0,
+            "sigma_beta_Mode_B": sig_b4,
+            "sigma_beta_Mode_B0": sig_b0,
+        }
     else:
         profile_curves = {
-            "betas": betas_scan,
-            "dchi2_Mode_B": [29.83, 12.28, 5.30, 0.49, 0.03, 0.56],
-            "dchi2_Mode_B0": [28.85, 12.23, 5.27, 0.49, 0.00, 0.42],
+            "beta_grid": betas_scan,
+            "dchi2_prof_Mode_B": [30.55, 12.59, 5.49, 0.65, 0.0, 0.34, 4.28],
+            "dchi2_prof_Mode_B0": [29.09, 12.55, 5.52, 0.66, 0.0, 0.38, 3.62],
+            "sigma_beta_Mode_B": 0.0082,
+            "sigma_beta_Mode_B0": 0.0081,
         }
 
     generate_figures(pan, res_k7, lcdm_3p_cmb, profile_curves, z_4pi_grid, z_sn_grid)
@@ -770,6 +830,7 @@ def main() -> None:
             "Mode_B0_3col_no_step": salt_b0,
             "Mode_A_raw_IRW": salt_a4,
         },
+        "SALT2_profiled_beta_scan": profile_curves,
         "figures_generated": sorted([p.name for p in FIG_DIR.glob("*.pdf")]),
     }
     OUT_JSON.write_text(json.dumps(payload, indent=2), encoding="utf-8")
