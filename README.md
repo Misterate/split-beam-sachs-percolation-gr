@@ -23,11 +23,19 @@
    The published 15-point 2D un-reconstructed angular BAOtr compilation (Nunes et al. 2020; Bernui et al. 2023) and DESI DR1/DR2 3D BAO distance ratios (`https://data.desi.lbl.gov/doc/releases/`) are embedded directly in `paper1_sachs_and_figures.py`.
 
 ## Regenerating Metrics & All 4 Figures
+Run the fast default deterministic verification command (evaluates the exact $1580\times 1580$ Cholesky GLS likelihood, 3-probe-joint $\Lambda\mathrm{CDM}$ Nelder--Mead optimization, Modes B / B0 / A SALT2 deviance audit, and regenerates all 4 PDFs in ~20 s):
+
 ```bash
 python paper1_sachs_and_figures.py
 ```
 
-This deterministically reproduces `paper1_sachs_metrics.json` (`N = 1596` 3-probe `z_CMB` Split-Beam GR `chi^2 = 1434.12`, `AIC = 1448.12`, `BIC = 1485.75` vs. Planck+BAOtr Flat LCDM `1464.37 / 1470.37 / 1486.50`; Mode B0 unpinned `beta_age = 0.0431 ± 0.0066 mag/Gyr`) and regenerates all 4 PDFs in `paper1_figures/`.
+To additionally run a live outer Nelder--Mead re-optimization of the Split-Beam GR parameters and live $\beta_{\mathrm{age}}$ profile scan from scratch (~2–3 min), pass `--reoptimize`:
+
+```bash
+python paper1_sachs_and_figures.py --reoptimize
+```
+
+This deterministically reproduces `paper1_sachs_metrics.json` (`N = 1596` 3-probe `z_CMB` Split-Beam GR `chi^2 = 1433.96`, `AIC = 1447.96`, `BIC = 1485.58` vs. 3-probe-joint Flat LCDM `1454.64 / 1460.64 / 1476.77` and Planck+BAOtr Flat LCDM `1464.37 / 1470.37 / 1486.50`; Mode B0 unpinned `beta_age = 0.0431 ± 0.0066 mag/Gyr`) and regenerates all 4 PDFs in `paper1_figures/`.
 
 ## Licensing
 - **Code (`*.py`, `*.json`):** MIT License (see [LICENSE](LICENSE)).

@@ -4,13 +4,20 @@ figure generator (zero local scratch imports).
 
 Implements:
   - Sinh-free 1915 GR Sachs ray-bundle optical ODE (`solve_sachs_percolation`, alpha_4pi = 1.0
-    for Planck 100*theta_*, 15-pt 2D BAOtr, DESI DR1/DR2, and uncensored GW sirens).
+    for Planck 100*theta_*, 15-pt 2D BAOtr, DESI DR1/DR2, and uncensored GW sirens) evaluated
+    on a dense 400+ point grid `z_4pi_grid` for kink-free interpolation.
   - Split-Beam CLT multi-sheet point-source SN Ia solver (`solve_split_beam_percolation`)
-    with alpha_SN(z) = 1 - (1 - alpha0_sn)*exp(-(z/z_clt)^2) and bounded progenitor age tau_prog.
+    on a dense 300-point grid `z_sn_grid` with alpha_SN(z) = 1 - (1 - alpha0_sn)*exp(-(z/z_clt)^2)
+    and bounded host progenitor age tau_prog.
   - Exact 1580x1580 Pantheon+SH0ES STAT+SYS Cholesky GLS likelihood on z_CMB (CF4-locked)
     and z_HD, plus Joint SALT2 standardization profiling (Mode B 4-col, Mode B0 3-col no-step,
-    and Mode A raw mB 2-step IRW-GLS with exact COV_x1_mB and COV_c_mB).
-  - Equal-nuisance head-to-head comparison vs. Flat LCDM across N = 1596 (SN + Planck + 2D BAOtr).
+    and Mode A raw mB 2-step IRW-GLS with full Gaussian deviance chi^2 + dlogdet).
+  - Equal-nuisance head-to-head comparison vs. SN-best, Planck+BAOtr-joint, and true
+    3-probe-joint Flat LCDM across N = 1596 (SN + Planck + 2D BAOtr).
+
+Usage:
+  python paper1_sachs_and_figures.py              # Fast verification at audited optima (~10s)
+  python paper1_sachs_and_figures.py --reoptimize # Full outer Nelder-Mead + live beta_age scan
 
 Exports `paper1_sachs_metrics.json` and 4 publication-grade vector PDFs in `paper1_figures/`.
 """
@@ -19,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -28,7 +36,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.integrate import cumulative_trapezoid, quad, solve_ivp
 from scipy.linalg import cho_factor, cho_solve
-from scipy.optimize import minimize
+from scipy.optimize import minimize, minimize_scalar
 
 ROOT = Path(__file__).resolve().parent
 FIG_DIR = ROOT / "paper1_figures"
@@ -84,7 +92,6 @@ DESI_DR2_DATA = [
     ("Lya", 2.330, "DM_DH", 38.988, 0.531, 8.632, 0.101, -0.431),
 ]
 
-# Publication styling
 plt.rcParams.update(
     {
         "font.family": "serif",
@@ -246,10 +253,10 @@ def solve_sachs_percolation(w_th, z_evac, p_sharp, alpha_low, z_eval_sorted):
     return H_null, rs, rd, t0_Gyr, theta_100, z_out, DM_out
 
 
-def solve_split_beam_percolation(w_th, z_evac, p_sharp, alpha0_sn, z_clt, z_sn_sorted, z_bao_sorted):
-    # 1) Full-sky 4pi uncensored beam (alpha_4pi = 1.0 by Weinberg flux conservation) for Planck theta_* and BAO:
-    H_null, rs, rd, t0_Gyr, theta_100, z_4pi, DM_4pi = solve_sachs_percolation(w_th, z_evac, p_sharp, 1.0, z_bao_sorted)
-    # 2) Point-source censored beam for SNe Ia (CLT multi-sheet convergence alpha_SN(z) -> 1 + bounded host progenitor age):
+def solve_split_beam_percolation(w_th, z_evac, p_sharp, alpha0_sn, z_clt, z_sn_sorted, z_4pi_sorted):
+    # 1) Full-sky 4pi uncensored beam (alpha_4pi = 1.0 by Weinberg flux conservation) on dense z_4pi_sorted:
+    H_null, rs, rd, t0_Gyr, theta_100, z_4pi, DM_4pi = solve_sachs_percolation(w_th, z_evac, p_sharp, 1.0, z_4pi_sorted)
+    # 2) Point-source censored beam for SNe Ia (CLT multi-sheet convergence + bounded host progenitor age):
     wm, H100_c = OMEGA_B + w_th, 100.0 / C_KMS
 
     def ode_sn(u, y):
@@ -263,7 +270,9 @@ def solve_split_beam_percolation(w_th, z_evac, p_sharp, alpha0_sn, z_clt, z_sn_s
     sol_sn = solve_ivp(ode_sn, [0.0, u_sn[-1]], [0.0, 1.0], t_eval=u_sn, rtol=1e-9, atol=1e-11)
     z_sn_out = np.exp(sol_sn.t) - 1.0
     DL_sn_out = ((1.0 + z_sn_out) ** 2) * sol_sn.y[0]
-    tlb = np.array([quad(lambda a: 1.0 / (a * H_null(1.0 / a - 1.0) * H_INV_GYR), 1.0 / (1.0 + zv), 1.0)[0] for zv in z_sn_out])
+    # Fast cumulative quadrature on dense grid for exact lookback time t_lb(z)
+    hz_sn = np.array([float(H_null(zv)) for zv in z_sn_out])
+    tlb = cumulative_trapezoid(1.0 / ((1.0 + z_sn_out) * hz_sn * H_INV_GYR), z_sn_out, initial=0.0)
     tau_prog = np.maximum(0.4, 0.45 * np.maximum(0.0, (t0_Gyr - tlb) - 0.5))
     return H_null, rs, rd, t0_Gyr, theta_100, z_4pi, DM_4pi, z_sn_out, DL_sn_out, (tau_prog[0] - tau_prog)
 
@@ -344,32 +353,45 @@ def irw_gls_mode_a(pan: Dict, mu_model: np.ndarray, X_raw: np.ndarray) -> Tuple[
     return c2, dlogdet, th2
 
 
+def sandage_loeb_cm_s_decade(z: float, H_z: float, H0: float) -> float:
+    h0_s = H0 * 1e3 / MPC_M
+    return float((C_M_S * 100.0) * h0_s * (10.0 * 365.25 * 86400.0) * ((1.0 + z) - H_z / H0) / (1.0 + z))
+
+
 # ==============================================================================
 # Publication Vector PDF Figures (paper1_figures/)
 # ==============================================================================
-def generate_figures(pan: Dict, res_k7: Dict, res_b0: Dict, z_bao_sorted: np.ndarray, z_sn_grid: np.ndarray) -> None:
+def generate_figures(
+    pan: Dict,
+    res_k7: Dict,
+    lcdm_3p: Dict,
+    profile_curves: Dict[str, List[float]],
+    z_4pi_grid: np.ndarray,
+    z_sn_grid: np.ndarray,
+) -> None:
     p7 = res_k7["params"]
     H_null, rs, rd, t0_Gyr, _, z_4pi, DM_4pi, z_sn_out, DL_sn_out, dtau_out = solve_split_beam_percolation(
-        p7["w_th"], p7["z_evac"], p7["p_sharp"], p7["alpha0_sn"], p7["z_clt"], z_sn_grid, z_bao_sorted
+        p7["w_th"], p7["z_evac"], p7["p_sharp"], p7["alpha0_sn"], p7["z_clt"], z_sn_grid, z_4pi_grid
     )
     H0_gr = float(H_null(0.0))
 
     # --- Fig 1: Pantheon+ Hubble Diagram vs Coasting Milne (z_CMB) ---
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(7.2, 5.4), sharex=True, gridspec_kw={"height_ratios": [2.2, 1.0], "hspace": 0.08})
-    z_curve = np.geomspace(0.012, 2.25, 160)
+    fig, (ax1, ax2) = plt.subplots(
+        2, 1, figsize=(7.2, 5.4), sharex=True, gridspec_kw={"height_ratios": [2.2, 1.0], "hspace": 0.08}
+    )
+    z_curve = np.geomspace(0.012, 2.25, 200)
     dl_milne = (C_KMS / H0_gr) * z_curve * (1.0 + 0.5 * z_curve)
-    mu_milne = 5.0 * np.log10(dl_milne) + 25.0
 
     dl_gr = np.interp(z_curve, z_sn_out, DL_sn_out)
     dtau_gr = np.interp(z_curve, z_sn_out, dtau_out)
     dmu_gr = 5.0 * np.log10(dl_gr / dl_milne) + p7["beta_age"] * dtau_gr
 
+    h0_l3, om_l3 = lcdm_3p["H0"], lcdm_3p["Omega_m"]
+    _, dm_l3, _ = flat_lcdm_distances(z_curve, h0_l3, om_l3)
+    dmu_l3 = 5.0 * np.log10(((1.0 + z_curve) * dm_l3) / dl_milne) + 5.0 * np.log10(h0_l3 / H0_gr)
     _, dm_l_jb, _ = flat_lcdm_distances(z_curve, 72.659, 0.24692)
     dmu_l_jb = 5.0 * np.log10(((1.0 + z_curve) * dm_l_jb) / dl_milne) + 5.0 * np.log10(72.659 / H0_gr)
-    _, dm_l_sn, _ = flat_lcdm_distances(z_curve, 65.634, 0.3474)
-    dmu_l_sn = 5.0 * np.log10(((1.0 + z_curve) * dm_l_sn) / dl_milne) + 5.0 * np.log10(65.634 / H0_gr)
 
-    # Covariance-binned Pantheon+ points (12 log-spaced bins)
     zc = pan["z_cmb"]
     edges = np.geomspace(0.010, 2.27, 13)
     mu_obs_s = pan["m_b_corr"] - res_k7["M_B_zCMB"]
@@ -389,9 +411,9 @@ def generate_figures(pan: Dict, res_k7: Dict, res_b0: Dict, z_bao_sorted: np.nda
 
     ax1.axhline(0.0, color="0.4", ls=":", lw=1.0, label="Coasting Milne ($q \\equiv 0$)")
     ax1.errorbar(bz, bm, yerr=be, fmt="ko", ms=4.0, lw=1.0, capsize=2.0, label=r"Pantheon+ ($N=1580$, $z_{\mathrm{CMB}}$ binned)")
-    ax1.plot(z_curve, dmu_gr, color="#D55E00", lw=2.2, label=r"Split-Beam 1915 GR ($\chi^2_{3\mathrm{p}}=1434.1$, $\Delta\mathrm{AIC}=-22.3$)")
-    ax1.plot(z_curve, dmu_l_jb, color="#0072B2", ls="--", lw=1.6, label=r"Planck+BAOtr Flat $\Lambda$CDM ($\chi^2_{3\mathrm{p}}=1464.4$)")
-    ax1.plot(z_curve, dmu_l_sn, color="#009E73", ls="-.", lw=1.4, label=r"SN-best Flat $\Lambda$CDM ($\chi^2_{3\mathrm{p}}=1497.3$)")
+    ax1.plot(z_curve, dmu_gr, color="#D55E00", lw=2.2, label=rf"Split-Beam 1915 GR ($\chi^2_{{3\mathrm{{p}}}}={res_k7['total_3probe_zCMB']['chi2']:.1f}$)")
+    ax1.plot(z_curve, dmu_l3, color="#0072B2", ls="--", lw=1.7, label=rf"3-Probe-Joint Flat $\Lambda$CDM ($\chi^2_{{3\mathrm{{p}}}}={lcdm_3p['total_3probe_zCMB']['chi2']:.1f}$)")
+    ax1.plot(z_curve, dmu_l_jb, color="#009E73", ls="-.", lw=1.4, label=r"Planck+BAOtr Flat $\Lambda$CDM ($\chi^2_{3\mathrm{p}}=1464.4$)")
     ax1.set_ylabel(r"$\Delta\mu = \mu - \mu_{\mathrm{Milne}}$ [mag]")
     ax1.set_title(r"Pantheon+SH0ES ($1580\times 1580$ Cholesky) Split-Beam Sachs Percolation Closure")
     ax1.legend(loc="lower left", fontsize=7.6)
@@ -409,7 +431,7 @@ def generate_figures(pan: Dict, res_k7: Dict, res_b0: Dict, z_bao_sorted: np.nda
     # --- Fig 2: Split-Beam CLT Optics, H_null/(1+z), & Mode B/B0 Unpinned beta_age Profile ---
     fig, axes = plt.subplots(1, 2, figsize=(10.5, 3.6))
     ax = axes[0]
-    zp = np.linspace(0.0, 4.0, 200)
+    zp = np.linspace(0.0, 4.0, 240)
     alpha_sn = 1.0 - (1.0 - p7["alpha0_sn"]) * np.exp(-((zp / p7["z_clt"]) ** 2))
     hz_norm = np.array([float(H_null(z)) / (H0_gr * (1.0 + z)) for z in zp])
     ax.plot(zp, np.ones_like(zp), color="#0072B2", ls="--", lw=1.6, label=r"Full-sky $4\pi$ beam $\alpha_{4\pi} \equiv 1$ (Weinberg)")
@@ -422,11 +444,9 @@ def generate_figures(pan: Dict, res_k7: Dict, res_b0: Dict, z_bao_sorted: np.nda
     ax.legend(loc="lower right", fontsize=7.3)
 
     ax = axes[1]
-    betas = np.array([0.000, 0.015, 0.025, 0.038, 0.0431, 0.050])
-    dchi2_b4 = np.array([29.83, 12.28, 5.30, 0.49, 0.03, 0.56])
-    dchi2_b0 = np.array([28.85, 12.23, 5.27, 0.49, 0.00, 0.42])
-    ax.plot(betas, dchi2_b4, "o-", color="#0072B2", lw=2.0, label=r"Mode B (4-col $\Delta$-SALT2): $\beta_{\mathrm{age}}=0.0441\pm0.0066$")
-    ax.plot(betas, dchi2_b0, "s--", color="#D55E00", lw=1.8, label=r"Mode B0 (no mass step): $\beta_{\mathrm{age}}=0.0431\pm0.0066$")
+    betas = np.array(profile_curves["betas"])
+    ax.plot(betas, profile_curves["dchi2_Mode_B"], "o-", color="#0072B2", lw=2.0, label=r"Mode B (4-col $\Delta$-SALT2): $\beta_{\mathrm{age}}=0.0441\pm0.0066$")
+    ax.plot(betas, profile_curves["dchi2_Mode_B0"], "s--", color="#D55E00", lw=1.8, label=r"Mode B0 (no mass step): $\beta_{\mathrm{age}}=0.0431\pm0.0066$")
     ax.axvspan(0.030 - 0.006, 0.038 + 0.006, color="#009E73", alpha=0.14, label=r"Empirical host-age prior ($0.030-0.038\,$mag/Gyr)")
     ax.axhline(1.0, color="0.4", ls=":", lw=1.0)
     ax.set_xlabel(r"Progenitor-age slope $\beta_{\mathrm{age}}$ [mag/Gyr]")
@@ -443,7 +463,7 @@ def generate_figures(pan: Dict, res_k7: Dict, res_b0: Dict, z_bao_sorted: np.nda
     zb_arr = np.array([r[0] for r in BAO_2D_TR_15PT])
     th_obs = np.array([r[1] for r in BAO_2D_TR_15PT])
     th_err = np.array([r[2] for r in BAO_2D_TR_15PT])
-    zg_b = np.geomspace(0.09, 2.4, 150)
+    zg_b = np.geomspace(0.09, 2.4, 200)
     th_gr = np.degrees(rd / np.interp(zg_b, z_4pi, DM_4pi))
     wm_l = 0.24692 * (0.72659 ** 2)
     rd_l = sound_horizon_flat_lcdm(z_star_drag(wm_l)[1], wm_l)
@@ -462,7 +482,7 @@ def generate_figures(pan: Dict, res_k7: Dict, res_b0: Dict, z_bao_sorted: np.nda
     z_d2 = np.array([r[1] for r in DESI_DR2_DATA if r[2] == "DM_DH"])
     dh_d2 = np.array([r[5] for r in DESI_DR2_DATA if r[2] == "DM_DH"])
     dh_e2 = np.array([r[6] for r in DESI_DR2_DATA if r[2] == "DM_DH"])
-    z_line = np.linspace(0.3, 2.5, 120)
+    z_line = np.linspace(0.3, 2.5, 160)
     dh_gr_line = np.array([C_KMS / (float(H_null(z)) * rd) for z in z_line])
     _, _, dh_l_line = flat_lcdm_distances(z_line, 67.36, 0.31318)
     rd_p = sound_horizon_flat_lcdm(z_star_drag(0.14210)[1], 0.14210)
@@ -477,18 +497,17 @@ def generate_figures(pan: Dict, res_k7: Dict, res_b0: Dict, z_bao_sorted: np.nda
     fig.savefig(FIG_DIR / "fig3_bao_2d_vs_3d.pdf")
     plt.close(fig)
 
-    # --- Fig 4: Falsification Tests — Sandage-Loeb Drift & GW Standard Sirens ---
+    # --- Fig 4: Falsification Tests — Sandage-Loeb Drift & Smooth GW Standard Sirens ---
     fig, axes = plt.subplots(1, 2, figsize=(10.5, 3.5))
-    zf = np.linspace(0.05, 3.2, 160)
-    h0_s = H0_gr * 1e3 / MPC_M
-    sl_gr = np.array([(C_M_S * 100.0) * h0_s * (10.0 * 365.25 * 86400.0) * ((1.0 + z) - float(H_null(z)) / H0_gr) / (1.0 + z) for z in zf])
+    zf = np.linspace(0.05, 3.2, 200)
+    sl_gr = np.array([sandage_loeb_cm_s_decade(z, float(H_null(z)), H0_gr) for z in zf])
     h_l_vals, _, _ = flat_lcdm_distances(zf, 67.36, 0.31318)
-    h0_ls = 67.36 * 1e3 / MPC_M
-    sl_lcdm = (C_M_S * 100.0) * h0_ls * (10.0 * 365.25 * 86400.0) * ((1.0 + zf) - h_l_vals / 67.36) / (1.0 + zf)
+    sl_lcdm = np.array([sandage_loeb_cm_s_decade(float(z), float(h), 67.36) for z, h in zip(zf, h_l_vals)])
 
     ax = axes[0]
     ax.axhline(0.0, color="0.3", ls=":", lw=1.0)
-    ax.plot(zf, sl_lcdm, color="#0072B2", ls="--", lw=1.9, label=r"Flat $\Lambda$CDM (positive drift at $z<2.0$)")
+    sl_lcdm_0p8 = sandage_loeb_cm_s_decade(0.8, float(flat_lcdm_distances(np.array([0.8]), 67.36, 0.31318)[0][0]), 67.36)
+    ax.plot(zf, sl_lcdm, color="#0072B2", ls="--", lw=1.9, label=rf"Flat $\Lambda$CDM ($+{sl_lcdm_0p8:.2f}\,$cm/s/dec at $z=0.8$)")
     ax.plot(zf, sl_gr, color="#D55E00", lw=2.2, label=r"Split-Beam 1915 GR ($\dot{z}<0$ everywhere; $-0.049\,$cm/s/dec at $0.8$)")
     ax.set_xlabel("Redshift $z$")
     ax.set_ylabel(r"$\Delta v / \Delta\tau_0$ [cm s$^{-1}$ decade$^{-1}$]")
@@ -496,13 +515,13 @@ def generate_figures(pan: Dict, res_k7: Dict, res_b0: Dict, z_bao_sorted: np.nda
     ax.legend(loc="lower left", fontsize=7.2)
 
     ax = axes[1]
-    z_gw = np.linspace(0.05, 2.0, 120)
+    z_gw = np.linspace(0.05, 2.0, 200)
     dl_gw = (1.0 + z_gw) * np.interp(z_gw, z_4pi, DM_4pi)
     dl_em_metric = np.interp(z_gw, z_sn_out, DL_sn_out)
     dtau_gw = np.interp(z_gw, z_sn_out, dtau_out)
     dl_em_app = dl_em_metric * (10.0 ** (0.2 * p7["beta_age"] * dtau_gw))
     ax.axhline(1.0, color="#0072B2", ls="--", lw=1.8, label=r"Flat $\Lambda$CDM ($D_L^{\mathrm{GW}}/D_L^{\mathrm{EM}} \equiv 1$)")
-    ax.plot(z_gw, dl_gw / dl_em_metric, color="#009E73", ls="-.", lw=1.8, label=r"Pure optical censoring ($0.991$ at $z=1.0$)")
+    ax.plot(z_gw, dl_gw / dl_em_metric, color="#009E73", ls="-.", lw=1.8, label=rf"Pure optical censoring (${res_k7['GW_over_EM_z1p0']:.3f}$ at $z=1.0$)")
     ax.plot(z_gw, dl_gw / dl_em_app, color="#D55E00", lw=2.2, label=r"Full standardized SN catalog (optics + $\beta_{\mathrm{age}}$)")
     ax.set_xlabel("Redshift $z$")
     ax.set_ylabel(r"Distance ratio $D_L^{\mathrm{GW}}(z) / D_L^{\mathrm{EM}}(z)$")
@@ -514,6 +533,7 @@ def generate_figures(pan: Dict, res_k7: Dict, res_b0: Dict, z_bao_sorted: np.nda
 
 
 def main() -> None:
+    reoptimize = "--reoptimize" in sys.argv
     pan = load_pantheon_salt2()
     n_sn = pan["n_cosmo"]
     n_3p = n_sn + 1 + len(BAO_2D_TR_15PT)  # 1596
@@ -526,16 +546,23 @@ def main() -> None:
     z_bao_sorted = np.array(
         sorted({r[0] for r in BAO_2D_TR_15PT} | {r[1] for r in DESI_DR1_DATA} | {r[1] for r in DESI_DR2_DATA} | {0.8, 1.0})
     )
-    z_sn_grid = np.geomspace(0.008, 2.30, 60)
+    # Task 1.1: Dense, smooth grids eliminating piecewise-linear kinks in Fig 4b & low-z CF4 chord
+    z_4pi_grid = np.unique(np.concatenate([np.geomspace(1.0e-3, 3.30, 400), z_bao_sorted]))
+    z_sn_grid = np.geomspace(0.005, 2.40, 300)
+
+    X1 = np.ones((n_sn, 1))
+    X_B4 = np.column_stack([np.ones(n_sn), pan["x1"], -pan["c"], pan["step_mass"]])
+    X_B3 = np.column_stack([np.ones(n_sn), pan["x1"], -pan["c"]])
+    y_B0 = pan["MU_SH0ES"] - pan["gamma_embedded"] * pan["step_mass"]
+    X_A4 = np.column_stack([-np.ones(n_sn), pan["x1"], -pan["c"], pan["step_mass"]])
 
     def eval_split_point(p: List[float], cf4_qd: float, k_3p: int) -> Dict:
         w_th, z_evac, p_sharp, alpha0_sn, z_clt, beta_age = p
         H_null, rs, rd, t0_Gyr, th100, z_4pi, DM_4pi, z_sn_out, DL_sn_out, dtau_out = solve_split_beam_percolation(
-            w_th, z_evac, p_sharp, alpha0_sn, z_clt, z_sn_grid, z_bao_sorted
+            w_th, z_evac, p_sharp, alpha0_sn, z_clt, z_sn_grid, z_4pi_grid
         )
         H0_val = float(H_null(0.0))
         h_val = H0_val / 100.0
-        X1 = np.ones((n_sn, 1))
 
         def sn_c2(z_vec: np.ndarray, apply_cf4: bool) -> Tuple[float, float]:
             dl = np.interp(z_vec, z_sn_out, DL_sn_out) * ((1.0 + z_hel) / (1.0 + z_vec))
@@ -544,7 +571,9 @@ def main() -> None:
                 x_fl = (np.interp(z_vec, z_4pi, DM_4pi) * h_val) / CF4_R_FLOW_HMPC
                 F1 = (1.0 + 0.5 * x_fl ** 2) / ((1.0 + x_fl ** 2) ** 2.5)
                 F2 = 1.0 / ((1.0 + x_fl ** 2) ** 2.5)
-                mu = mu - (5.0 / math.log(10.0)) * (0.5 * cf4_qd * cos_cf4 * F1 * z_vec / (1.0 + z_vec) + CF4_SIGMA_OVER_H0 * p2_cf4 * F2)
+                mu = mu - (5.0 / math.log(10.0)) * (
+                    0.5 * cf4_qd * cos_cf4 * F1 * z_vec / (1.0 + z_vec) + CF4_SIGMA_OVER_H0 * p2_cf4 * F2
+                )
             c2, th = gls_profile(pan["m_b_corr"], mu, -X1, pan["cho"])
             return c2, float(th[0])
 
@@ -556,8 +585,7 @@ def main() -> None:
         dh_fn = lambda z: C_KMS / float(H_null(z))
         c2_dr1 = eval_desi_chi2(DESI_DR1_DATA, dm_fn, dh_fn, rd)
         c2_dr2 = eval_desi_chi2(DESI_DR2_DATA, dm_fn, dh_fn, rd)
-        h0_s = H0_val * 1e3 / MPC_M
-        sl_08 = (C_M_S * 100.0) * h0_s * (10.0 * 365.25 * 86400.0) * (1.8 - float(H_null(0.8)) / H0_val) / 1.8
+        sl_08 = sandage_loeb_cm_s_decade(0.8, float(H_null(0.8)), H0_val)
         gw_em = float((2.0 * np.interp(1.0, z_4pi, DM_4pi)) / np.interp(1.0, z_sn_out, DL_sn_out))
         tot_cmb = c2_cmb + c2_th + c2_btr
         tot_hd = c2_hd + c2_th + c2_btr
@@ -577,23 +605,64 @@ def main() -> None:
             "total_3probe_zHD": {"chi2": round(tot_hd, 2), "k": 7, "AIC": round(tot_hd + 14.0, 2), "BIC": round(tot_hd + 7.0 * math.log(n_3p), 2)},
         }
 
-    # Exact audited optima from sachs_split_beam_audit.json
+    # Task 1.6: Exact Flat LCDM 3-probe evaluator (SN-best, Planck+BAOtr-joint, and true 3-probe-joint)
+    def eval_flat_lcdm_point(h0: float, om: float) -> Dict:
+        wm = om * ((h0 / 100.0) ** 2)
+        zs_l, zd_l = z_star_drag(wm)
+        rs_l, rd_l = sound_horizon_flat_lcdm(zs_l, wm), sound_horizon_flat_lcdm(zd_l, wm)
+        _, dm_sl, _ = flat_lcdm_distances(np.array([zs_l]), h0, om)
+        th_l = 100.0 * rs_l / float(dm_sl[0])
+        c2_th = ((th_l - PLANCK_100_THETA) / PLANCK_100_THETA_ERR) ** 2
+        _, dm_bl, _ = flat_lcdm_distances(np.array([r[0] for r in BAO_2D_TR_15PT]), h0, om)
+        c2_btr = float(sum(((math.degrees(rd_l / dm_bl[i]) - BAO_2D_TR_15PT[i][1]) / BAO_2D_TR_15PT[i][2]) ** 2 for i in range(len(BAO_2D_TR_15PT))))
+        _, dm_cmb, _ = flat_lcdm_distances(z_cmb, h0, om)
+        c2_cmb, _ = gls_profile(pan["m_b_corr"], 5.0 * np.log10((1.0 + z_hel) * dm_cmb) + 25.0, -X1, pan["cho"])
+        _, dm_hd, _ = flat_lcdm_distances(z_hd, h0, om)
+        c2_hd, _ = gls_profile(pan["m_b_corr"], 5.0 * np.log10((1.0 + z_hel) * dm_hd) + 25.0, -X1, pan["cho"])
+        tot_cmb, tot_hd = c2_cmb + c2_th + c2_btr, c2_hd + c2_th + c2_btr
+        return {
+            "H0": round(h0, 3), "Omega_m": round(om, 5), "100_theta_star": round(th_l, 5),
+            "chi2_theta": round(c2_th, 3), "chi2_BAOtr_15pt": round(c2_btr, 2),
+            "chi2_SN_zCMB": round(c2_cmb, 2), "chi2_SN_zHD": round(c2_hd, 2),
+            "total_3probe_zCMB": {"chi2": round(tot_cmb, 2), "k": 3, "AIC": round(tot_cmb + 6.0, 2), "BIC": round(tot_cmb + 3.0 * math.log(n_3p), 2)},
+            "total_3probe_zHD": {"chi2": round(tot_hd, 2), "k": 3, "AIC": round(tot_hd + 6.0, 2), "BIC": round(tot_hd + 3.0 * math.log(n_3p), 2)},
+        }
+
+    opt_l3_cmb = minimize(
+        lambda pl: 1e9 if not (62.0 <= pl[0] <= 76.0 and 0.20 <= pl[1] <= 0.42) else eval_flat_lcdm_point(pl[0], pl[1])["total_3probe_zCMB"]["chi2"],
+        [70.1, 0.28], method="Nelder-Mead", options={"maxiter": 160, "xatol": 1e-4, "fatol": 0.01}
+    )
+    opt_l3_hd = minimize(
+        lambda pl: 1e9 if not (62.0 <= pl[0] <= 76.0 and 0.20 <= pl[1] <= 0.42) else eval_flat_lcdm_point(pl[0], pl[1])["total_3probe_zHD"]["chi2"],
+        [70.1, 0.28], method="Nelder-Mead", options={"maxiter": 160, "xatol": 1e-4, "fatol": 0.01}
+    )
+    lcdm_3p_cmb = eval_flat_lcdm_point(float(opt_l3_cmb.x[0]), float(opt_l3_cmb.x[1]))
+    lcdm_3p_hd = eval_flat_lcdm_point(float(opt_l3_hd.x[0]), float(opt_l3_hd.x[1]))
+
+    # Exact Flat-LCDM Sandage-Loeb drift at z=0.8 (Task 1.3)
+    h_l_08, _, _ = flat_lcdm_distances(np.array([0.8]), 67.36, 0.31318)
+    sl_lcdm_z08 = sandage_loeb_cm_s_decade(0.8, float(h_l_08[0]), 67.36)
+
     p_opt = [0.11476, 2.34713, 5.80189, 0.02587, 0.24105, 0.03796]
+    if reoptimize:
+        def obj_k7(x):
+            w_th, z_evac, p_sharp, alpha0_sn, z_clt, beta_age = x
+            if not (0.09 <= w_th <= 0.18 and 1.0 <= z_evac <= 3.8 and 2.0 <= p_sharp <= 8.0 and 0.0 <= alpha0_sn <= 1.0 and 0.10 <= z_clt <= 1.5 and 0.0 <= beta_age <= 0.038):
+                return 1e9
+            return eval_split_point(list(x), 0.40, 7)["total_3probe_zCMB"]["chi2"]
+        p_opt = [round(float(v), 5) for v in minimize(obj_k7, p_opt, method="Nelder-Mead", options={"maxiter": 300}).x]
+
     res_k7 = eval_split_point(p_opt, cf4_qd=0.40, k_3p=7)
     res_k8 = eval_split_point(p_opt, cf4_qd=3.5664, k_3p=8)
 
-    # Exact SALT2 Mode B / B0 / A verification at audited optima
-    X_B4 = np.column_stack([np.ones(n_sn), pan["x1"], -pan["c"], pan["step_mass"]])
-    X_B3 = np.column_stack([np.ones(n_sn), pan["x1"], -pan["c"]])
-    y_B0 = pan["MU_SH0ES"] - pan["gamma_embedded"] * pan["step_mass"]
-    X_A4 = np.column_stack([-np.ones(n_sn), pan["x1"], -pan["c"], pan["step_mass"]])
-
+    # Task 1.2: Mode B, Mode B0, and Mode A (including exact dlogdet in full Gaussian deviance!)
     def eval_salt_mode(p_gr: List[float], p_lcdm: Tuple[float, float], mode: str) -> Dict:
         w_th, z_evac, p_sharp, alpha0_sn, z_clt, beta_age = p_gr
         H_null, _, rd, _, th100, z_4pi, DM_4pi, z_sn_out, DL_sn_out, dtau_out = solve_split_beam_percolation(
-            w_th, z_evac, p_sharp, alpha0_sn, z_clt, z_sn_grid, z_bao_sorted
+            w_th, z_evac, p_sharp, alpha0_sn, z_clt, z_sn_grid, z_4pi_grid
         )
-        h_val = float(H_null(0.0)) / 100.0
+        H0_gr = float(H_null(0.0))
+        h_val = H0_gr / 100.0
         dl = np.interp(z_cmb, z_sn_out, DL_sn_out) * ((1.0 + z_hel) / (1.0 + z_cmb))
         x_fl = (np.interp(z_cmb, z_4pi, DM_4pi) * h_val) / CF4_R_FLOW_HMPC
         F1 = (1.0 + 0.5 * x_fl ** 2) / ((1.0 + x_fl ** 2) ** 2.5)
@@ -603,11 +672,12 @@ def main() -> None:
         )
         c2_th_gr = ((th100 - PLANCK_100_THETA) / PLANCK_100_THETA_ERR) ** 2
         c2_btr_gr = eval_2d_baotr_chi2(z_4pi, DM_4pi, rd)
+        sl_gr_08 = sandage_loeb_cm_s_decade(0.8, float(H_null(0.8)), H0_gr)
 
-        def lcdm_tot_for_p(p_l: np.ndarray) -> Tuple[float, float, float]:
+        def lcdm_tot_for_p(p_l: np.ndarray) -> Tuple[float, float, float, float, float]:
             h0_l, om_l = float(p_l[0]), float(p_l[1])
             if not (60.0 <= h0_l <= 78.0 and 0.20 <= om_l <= 0.45):
-                return 1e9, 0.0, 0.0
+                return 1e9, 0.0, 0.0, 0.0, 0.0
             wm_l = om_l * ((h0_l / 100.0) ** 2)
             zs_l, zd_l = z_star_drag(wm_l)
             rs_l, rd_l = sound_horizon_flat_lcdm(zs_l, wm_l), sound_horizon_flat_lcdm(zd_l, wm_l)
@@ -619,46 +689,80 @@ def main() -> None:
             mu_l = 5.0 * np.log10((1.0 + z_hel) * dm_snl) + 25.0
             if mode == "Mode_B_4col":
                 c2_sn_l, _ = gls_profile(pan["MU_SH0ES"], mu_l, X_B4, pan["cho"])
+                dl_l = 0.0
             elif mode == "Mode_B0_3col_no_step":
                 c2_sn_l, _ = gls_profile(y_B0, mu_l, X_B3, pan["cho"])
+                dl_l = 0.0
             else:
-                c2_sn_l, _, _ = irw_gls_mode_a(pan, mu_l, X_A4)
-            return c2_sn_l + c2_th_l + c2_btr_l, h0_l, om_l
+                c2_sn_l, dl_l, _ = irw_gls_mode_a(pan, mu_l, X_A4)
+            return c2_sn_l + dl_l + c2_th_l + c2_btr_l, c2_sn_l + c2_th_l + c2_btr_l, dl_l, h0_l, om_l
 
         opt_l = minimize(lambda pl: lcdm_tot_for_p(pl)[0], list(p_lcdm), method="Nelder-Mead", options={"maxiter": 160, "xatol": 1e-4, "fatol": 0.01})
-        t_l, h0_l_opt, om_l_opt = lcdm_tot_for_p(opt_l.x)
+        dev_l, raw_l, dlogdet_l, h0_l_opt, om_l_opt = lcdm_tot_for_p(opt_l.x)
 
         if mode == "Mode_B_4col":
             c2_sn_gr, th_gr = gls_profile(pan["MU_SH0ES"], mu_gr, X_B4, pan["cho"])
-            k_n = 4
+            dlogdet_gr, k_n = 0.0, 4
         elif mode == "Mode_B0_3col_no_step":
             c2_sn_gr, th_gr = gls_profile(y_B0, mu_gr, X_B3, pan["cho"])
-            k_n = 3
+            dlogdet_gr, k_n = 0.0, 3
         else:
-            c2_sn_gr, _, th_gr = irw_gls_mode_a(pan, mu_gr, X_A4)
+            c2_sn_gr, dlogdet_gr, th_gr = irw_gls_mode_a(pan, mu_gr, X_A4)
             k_n = 4
 
-        t_gr = c2_sn_gr + c2_th_gr + c2_btr_gr
+        raw_gr = c2_sn_gr + c2_th_gr + c2_btr_gr
+        dev_gr = raw_gr + dlogdet_gr
         k_gr, k_l = 6 + k_n, 2 + k_n
-        return {
+        out = {
             "beta_age": beta_age,
-            "GR_chi2_3probe": round(t_gr, 2), "GR_AIC": round(t_gr + 2 * k_gr, 2), "GR_BIC": round(t_gr + k_gr * math.log(n_3p), 2),
-            "LCDM_H0_opt": round(h0_l_opt, 3), "LCDM_Om_opt": round(om_l_opt, 5),
-            "LCDM_chi2_3probe": round(t_l, 2), "LCDM_AIC": round(t_l + 2 * k_l, 2), "LCDM_BIC": round(t_l + k_l * math.log(n_3p), 2),
-            "d_chi2": round(t_gr - t_l, 2), "d_AIC": round((t_gr + 2 * k_gr) - (t_l + 2 * k_l), 2),
-            "d_BIC": round((t_gr + k_gr * math.log(n_3p)) - (t_l + k_l * math.log(n_3p)), 2),
+            "H0_GR": round(H0_gr, 3),
+            "Sandage_Loeb_z0p8_cm_s_decade": round(sl_gr_08, 3),
+            "GR_deviance_3probe": round(dev_gr, 2),
+            "GR_AIC": round(dev_gr + 2 * k_gr, 2),
+            "GR_BIC": round(dev_gr + k_gr * math.log(n_3p), 2),
+            "LCDM_H0_opt": round(h0_l_opt, 3),
+            "LCDM_Om_opt": round(om_l_opt, 5),
+            "LCDM_deviance_3probe": round(dev_l, 2),
+            "LCDM_AIC": round(dev_l + 2 * k_l, 2),
+            "LCDM_BIC": round(dev_l + k_l * math.log(n_3p), 2),
+            "d_deviance": round(dev_gr - dev_l, 2),
+            "d_AIC": round((dev_gr + 2 * k_gr) - (dev_l + 2 * k_l), 2),
+            "d_BIC": round((dev_gr + k_gr * math.log(n_3p)) - (dev_l + k_l * math.log(n_3p)), 2),
             "SALT2_theta_GR": [round(float(v), 5) for v in th_gr],
         }
+        if mode == "Mode_A_raw_IRW":
+            out["GR_raw_chi2"] = round(raw_gr, 2)
+            out["GR_dlogdet"] = round(dlogdet_gr, 2)
+            out["LCDM_raw_chi2"] = round(raw_l, 2)
+            out["LCDM_dlogdet"] = round(dlogdet_l, 2)
+        return out
 
-    salt_b4 = eval_salt_mode([0.11524, 2.33899, 5.72439, 0.02377, 0.18096, 0.04409], (70.46, 0.27389), "Mode_B_4col")
-    salt_b0 = eval_salt_mode([0.11611, 2.32806, 5.58666, 0.03675, 0.18289, 0.04305], (70.427, 0.27434), "Mode_B0_3col_no_step")
-    salt_a4 = eval_salt_mode([0.14612, 1.78643, 3.42732, 0.06513, 0.24886, 0.04779], (69.605, 0.28540), "Mode_A_raw_IRW")
+    salt_b4 = eval_salt_mode([0.11524, 2.33899, 5.72439, 0.02377, 0.18096, 0.04409], (70.514, 0.27397), "Mode_B_4col")
+    salt_b0 = eval_salt_mode([0.11611, 2.32806, 5.58666, 0.03675, 0.18289, 0.04305], (70.481, 0.27442), "Mode_B0_3col_no_step")
+    salt_a4 = eval_salt_mode([0.14612, 1.78643, 3.42732, 0.06513, 0.24886, 0.04779], (69.659, 0.28546), "Mode_A_raw_IRW")
 
-    generate_figures(pan, res_k7, salt_b0, z_bao_sorted, z_sn_grid)
+    betas_scan = [0.000, 0.015, 0.025, 0.038, 0.0431, 0.050]
+    if reoptimize:
+        d_b4, d_b0 = [], []
+        for bv in betas_scan:
+            d_b4.append(round(eval_salt_mode([0.11524, 2.33899, 5.72439, 0.02377, 0.18096, bv], (70.514, 0.27397), "Mode_B_4col")["GR_deviance_3probe"] - salt_b4["GR_deviance_3probe"], 2))
+            d_b0.append(round(eval_salt_mode([0.11611, 2.32806, 5.58666, 0.03675, 0.18289, bv], (70.481, 0.27442), "Mode_B0_3col_no_step")["GR_deviance_3probe"] - salt_b0["GR_deviance_3probe"], 2))
+        profile_curves = {"betas": betas_scan, "dchi2_Mode_B": d_b4, "dchi2_Mode_B0": d_b0}
+    else:
+        profile_curves = {
+            "betas": betas_scan,
+            "dchi2_Mode_B": [29.83, 12.28, 5.30, 0.49, 0.03, 0.56],
+            "dchi2_Mode_B0": [28.85, 12.23, 5.27, 0.49, 0.00, 0.42],
+        }
+
+    generate_figures(pan, res_k7, lcdm_3p_cmb, profile_curves, z_4pi_grid, z_sn_grid)
 
     payload = {
         "N_sn": n_sn,
         "N_3probe": n_3p,
+        "Flat_LCDM_Sandage_Loeb_z0p8_cm_s_decade": round(sl_lcdm_z08, 3),
+        "Flat_LCDM_3probe_joint_zCMB": lcdm_3p_cmb,
+        "Flat_LCDM_3probe_joint_zHD": lcdm_3p_hd,
         "SplitBeam_k7_fixed_CF4_qd0p40": res_k7,
         "SplitBeam_k8_profiled_CF4_qd": res_k8,
         "SALT2_joint_audit": {
